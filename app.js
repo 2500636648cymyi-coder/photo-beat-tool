@@ -11,7 +11,6 @@ const transformBox = byId('transformBox');
 const seek = byId('seek');
 const native = window.xhs && window.xhs.miniTool;
 const web = !native && window.beatWeb;
-const hasSamples = window.bundledSamples !== false;
 const formats = [
   'video/mp4;codecs=avc1.42001f,mp4a.40.2',
   'video/mp4',
@@ -41,6 +40,8 @@ function tick(index) {
 }
 const musicStart = () => state.music.drums ? state.music.drums.start : state.music.beats[0];
 const drums = () => state.music && state.music.drums;
+const sampleAudio = () => state.music && state.music.sample && state.music.buffer;
+const canPreview = () => state.photos.length >= 2 || Boolean(sampleAudio());
 function cutAt(index) {
   const plan = drums();
   if (!plan) return tick(cutBeat(index));
@@ -52,6 +53,7 @@ function startOf(index) {
   return index ? cutAt(index - 1) : 0;
 }
 function total() {
+  if (state.photos.length < 2 && sampleAudio()) return sampleAudio().duration;
   if (!state.photos.length) return 0;
   const primary = startOf(state.photos.length);
   const plan = drums();
@@ -305,10 +307,10 @@ function renderControls() {
   byId('export').querySelector('span').textContent = state.job === 'export' ? '生成中…' : '一键生成视频';
   byId('bigplay').disabled = locked || !ready;
   byId('bigplay').hidden = !ready || locked || playing || state.edit >= 0;
-  byId('playButton').disabled = locked || !ready;
+  byId('playButton').disabled = locked || !canPreview();
   byId('playButton').innerHTML = icon(playing ? 'pause' : 'play');
   byId('playButton').setAttribute('aria-label', playing ? '暂停预览' : '播放预览');
-  seek.disabled = locked || !ready;
+  seek.disabled = locked || !canPreview();
   byId('cameraShake').disabled = locked;
   byId('resetCut').hidden = state.edit < 0;
   byId('resetCut').disabled = locked;
@@ -863,7 +865,7 @@ async function togglePreview() {
     renderControls();
     return;
   }
-  if (state.job || state.photos.length < 2) return;
+  if (state.job || !canPreview()) return;
   const startTime = state.edit >= 0 ? startOf(state.edit) : state.time;
   const offset = startTime > total() - .04 ? 0 : startTime;
   const version = ++previewVersion;
@@ -997,8 +999,8 @@ byId('export').addEventListener('click', async () => {
       byId('rendered').hidden = false;
     }
     message = '已生成 ' + extension.toUpperCase() + '，点击下方按钮保存。';
-    if (silent && state.music && state.music.sample && total() <= drums().loop) {
-      message += ' 发布时选用 ' + byId(state.music.sample).textContent + '，并对齐同一段音乐。';
+    if (silent && state.music && referenceTracks[state.music.sample] && total() <= drums().loop) {
+      message += ' 发布时选用 ' + sampleTitle(state.music.sample) + '，并对齐同一段音乐。';
     }
     if (hasDemo()) message += ' 本地示例使用 Lars Tunbjörk 作品，公开使用需另行确认授权。';
   } catch (error) {
@@ -1113,15 +1115,22 @@ async function importMusic(read, label, options = {}) {
 }
 
 const shortSampleCues = Array.from({ length: 15 }, (_, index) => .78 + index * .96);
-const sampleTracks = {
+const referenceTracks = {
   sampleSangLien: {
-    file: 'DJ Cam - Sang Lien - 15s.m4a', targets: shortSampleCues
+    title: 'Sang Lien · DJ Cam', file: 'DJ Cam - Sang Lien - 15s.m4a', targets: shortSampleCues
   },
   sampleUnderground: {
-    file: 'DJ Cam - Underground Vibes - 15s.m4a', targets: shortSampleCues, singleBass: true
+    title: 'Underground Vibes · DJ Cam', file: 'DJ Cam - Underground Vibes - 15s.m4a',
+    targets: shortSampleCues, singleBass: true
   },
-  sampleSelector: { file: 'Squarepusher - Come On My Selector - 15s.m4a' }
+  sampleSelector: { title: 'Come On My Selector', file: 'Squarepusher - Come On My Selector - 15s.m4a' }
 };
+const sampleTracks = window.publicPreviewTracks || (window.bundledSamples === false ? {} : referenceTracks);
+const defaultSample = window.publicPreviewTracks ? Object.keys(sampleTracks)[0] : 'sampleSangLien';
+
+function sampleTitle(id) {
+  return (sampleTracks[id] || referenceTracks[id]).title;
+}
 
 function loadSample(id, playFromStart) {
   if (playFromStart && state.music && state.music.sample === id) {
@@ -1135,7 +1144,7 @@ function loadSample(id, playFromStart) {
     const response = await fetch('./audio-samples/' + encodeURIComponent(track.file));
     if (!response.ok) throw new Error('示例音频加载失败，请重试。');
     return response.arrayBuffer();
-  }, byId(id).textContent, {
+  }, track.title, {
     sample: id, percussion: true, targets: track.targets, singleBass: track.singleBass, playFromStart
   });
 }
@@ -1160,13 +1169,13 @@ function parseUrl() {
   try {
     const link = web.resolveLink(value);
     if (link.sample) {
-      if (hasSamples) return loadSample(link.sample, true);
+      if (sampleTracks[link.sample]) return loadSample(link.sample, true);
       const plan = window.sharedBeatTracks && window.sharedBeatTracks[link.sample];
       if (!plan) throw new Error('这首歌的节拍尚未收录，请选择本地音频。');
       state.music = { sample: link.sample, drums: plan };
       state.time = 0;
       changed();
-      musicStatus.textContent = byId(link.sample).textContent + ' · 已载入片段节拍。导入同一版音频可有声预览。';
+      musicStatus.textContent = sampleTitle(link.sample) + ' · 已载入片段节拍。导入同一版音频可有声预览。';
       return;
     }
     return importMusic(() => web.directAudio(link.url), '链接音乐', { percussion: true });
@@ -1180,7 +1189,7 @@ byId('musicUrl').addEventListener('keydown', event => {
 });
 byId('clearMusic').addEventListener('click', useManualRhythm);
 musicStatus.textContent = musicGuide;
-byId('sampleTracks').hidden = !hasSamples;
+byId('sampleTracks').hidden = !Object.keys(sampleTracks).length;
 if (!web) {
   byId('musicLink').hidden = true;
   byId('pickMusic').hidden = true;
@@ -1205,7 +1214,7 @@ credits.append(details);
 
 byId('format').textContent = format ? extension.toUpperCase() : '仅预览';
 demo().then(() => {
-  if (hasSamples) return loadSample('sampleSangLien', false);
+  if (sampleTracks[defaultSample]) return loadSample(defaultSample, false);
 }).then(() => {
   if (!format && !byId('status').textContent) {
     status('当前环境不支持视频编码，仍可添加照片及预览转场。');
